@@ -18,6 +18,8 @@ media/
 env/
 venv/
 ENV/
+node_modules/
+frontend/node_modules/
 
 # IDE
 .vscode/

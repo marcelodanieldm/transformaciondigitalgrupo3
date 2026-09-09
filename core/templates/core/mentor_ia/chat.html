@@ -299,10 +299,15 @@ textarea::placeholder{color:var(--muted)}
 
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/marked@13/marked.min.js"></script>
 <script>
 const CSRF = '{{ csrf_token }}';
 marked.use({ breaks: true, gfm: true });
+
+function renderMarkdown(text) {
+  return DOMPurify.sanitize(marked.parse(text || ''));
+}
 
 let sessionId = null;
 let isLoading = false;
@@ -407,7 +412,7 @@ function appendMessage(role, text) {
   div.className = `msg ${role}`;
   const avatar = role === 'user' ? '👤' : '🤖';
   const html   = role === 'assistant'
-    ? marked.parse(text)
+    ? renderMarkdown(text)
     : `<p>${escapeHtml(text).replace(/\n/g,'<br>')}</p>`;
   div.innerHTML = `<div class="msg-avatar">${avatar}</div><div class="msg-bubble">${html}</div>`;
   chatArea.appendChild(div);

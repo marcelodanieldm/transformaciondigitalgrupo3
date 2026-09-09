@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed } from 'vue'
+import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { useRouter } from 'vue-router'
 import { useRoleplayStore } from '../stores/useRoleplayStore'
@@ -53,13 +54,17 @@ function parseReport(md) {
 
   return {
     title,
-    metaHtml: metaLines.length ? marked.parse(metaLines.join('\n')) : '',
+    metaHtml: metaLines.length ? renderMarkdown(metaLines.join('\n')) : '',
     sections:  sections.map(s => ({
       ...s,
-      html:   s.type !== 'score' ? marked.parse(s.content.join('\n')) : '',
+      html:   s.type !== 'score' ? renderMarkdown(s.content.join('\n')) : '',
       scores: s.type === 'score' ? extractScores(s.content.join(' ')) : null,
     })),
   }
+}
+
+function renderMarkdown(md) {
+  return DOMPurify.sanitize(marked.parse(md ?? ''))
 }
 
 function inferType(line) {
@@ -73,7 +78,7 @@ function inferType(line) {
 }
 
 const fallbackHtml = computed(() =>
-  parsed.value.sections.length === 0 ? marked.parse(props.reportMarkdown ?? '') : ''
+  parsed.value.sections.length === 0 ? renderMarkdown(props.reportMarkdown) : ''
 )
 
 function extractScores(text) {

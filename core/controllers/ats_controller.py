@@ -16,6 +16,7 @@ Flujo completo:
 import json
 import logging
 
+from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
@@ -27,7 +28,6 @@ from core.services.ai_agents import run_agent1, run_agent2
 from core.services.ats_engine import score_info, generar_recomendaciones
 from core.services.payment_service import (
     create_checkout_session,
-    confirm_payment,
     handle_stripe_webhook,
     handle_mercadopago_webhook,
     validate_mp_signature,
@@ -39,6 +39,60 @@ logger = logging.getLogger(__name__)
 
 PRECIO_USD = PRICE_USD
 PRECIO_ARS = PRICE_ARS
+MAX_CV_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_CV_PDF_PAGES = 12
+
+
+def _session_report_ids(request) -> set[str]:
+    return set(request.session.get('ats_report_ids', []))
+
+
+def _remember_report_access(request, report_id) -> None:
+    report_ids = list(_session_report_ids(request))
+    report_id = str(report_id)
+    if report_id not in report_ids:
+        report_ids.append(report_id)
+    request.session['ats_report_ids'] = report_ids[-20:]
+    request.session.modified = True
+
+
+def _get_authorized_report(request, uuid):
+    report = get_object_or_404(AnalysisReport, pk=uuid)
+    if request.user.is_staff:
+        return report
+    if report.user_id:
+        if request.user.is_authenticated and report.user_id == request.user.id:
+            return report
+        raise PermissionDenied
+    if str(report.id) in _session_report_ids(request):
+        return report
+    raise PermissionDenied
+
+
+def _validate_pdf_upload(pdf_file) -> str | None:
+    if pdf_file.size > MAX_CV_UPLOAD_BYTES:
+        return 'El PDF no puede superar los 5 MB.'
+
+    head = pdf_file.read(5)
+    pdf_file.seek(0)
+    if head != b'%PDF-':
+        return 'El archivo no parece ser un PDF válido.'
+
+    try:
+        import PyPDF2  # noqa: PLC0415
+        reader = PyPDF2.PdfReader(pdf_file)
+        if reader.is_encrypted:
+            return 'No se aceptan PDFs protegidos con contraseña.'
+        if len(reader.pages) > MAX_CV_PDF_PAGES:
+            return f'El PDF no puede superar las {MAX_CV_PDF_PAGES} páginas.'
+    except ImportError:
+        pass
+    except Exception:
+        return 'No pudimos leer el PDF. Verificá que no esté dañado.'
+    finally:
+        pdf_file.seek(0)
+
+    return None
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -88,6 +142,11 @@ def ats_evaluator(request):
             messages.error(request, 'Solo se aceptan archivos PDF.')
             return render(request, 'core/ats_evaluator.html')
 
+        pdf_error = _validate_pdf_upload(cv_file)
+        if pdf_error:
+            messages.error(request, pdf_error)
+            return render(request, 'core/ats_evaluator.html')
+
         cv_raw_text   = _extract_text_from_pdf(cv_file)
         agent1_result = run_agent1(cv_raw_text, jd_texto)
         free_content  = agent1_result['free_content']
@@ -109,6 +168,7 @@ def ats_evaluator(request):
             free_content    = free_content,
             is_paid         = False,
         )
+        _remember_report_access(request, report.id)
 
         return redirect('core:ats_resultado', uuid=str(report.id))
 
@@ -120,7 +180,7 @@ def ats_evaluator(request):
 # ────────────────────────────────────────────────────────────────────────────
 
 def ats_resultado(request, uuid):
-    report = get_object_or_404(AnalysisReport, pk=uuid)
+    report = _get_authorized_report(request, uuid)
     info   = score_info(report.ats_score)
 
     # Use basic_fixes from free_content (generated deterministically after agent1)
@@ -147,7 +207,7 @@ def ats_resultado(request, uuid):
 # ────────────────────────────────────────────────────────────────────────────
 
 def ats_checkout(request, uuid):
-    report = get_object_or_404(AnalysisReport, pk=uuid)
+    report = _get_authorized_report(request, uuid)
 
     if report.is_paid:
         return redirect('core:ats_informe_completo', uuid=uuid)
@@ -170,7 +230,7 @@ def ats_payment_create(request, uuid):
     Recibe currency ('USD', 'ARS', 'BRL') y email del comprador,
     luego redirige al checkout de la pasarela.
     """
-    report   = get_object_or_404(AnalysisReport, pk=uuid)
+    report   = _get_authorized_report(request, uuid)
     currency = request.POST.get('currency', 'USD').upper()
     email    = request.POST.get('email', '').strip()
 
@@ -200,36 +260,14 @@ def ats_payment_create(request, uuid):
 
 def ats_payment_success(request, uuid, gateway):
     """
-    URL de retorno después de un pago aprobado.
-    Stripe pasa ?session_id=...; MercadoPago pasa ?payment_id=...&status=...
+    URL de retorno después de pasar por la pasarela.
+    No confirma pagos: el estado premium solo lo modifican webhooks firmados.
     """
-    report = get_object_or_404(AnalysisReport, pk=uuid)
-
-    if not report.is_paid:
-        if gateway == 'stripe':
-            payment_id = request.GET.get('session_id', f'stripe_{uuid}')
-        else:
-            payment_id = request.GET.get('payment_id', f'mp_{uuid}')
-            status     = request.GET.get('status', 'approved')
-            if status != 'approved':
-                messages.warning(request, 'Tu pago está pendiente de acreditación.')
-                return redirect('core:ats_checkout', uuid=uuid)
-
-        confirm_payment(report, gateway, payment_id)
-
-        # Send confirmation email (non-blocking best-effort)
-        buyer_email = (
-            request.session.pop(f'ats_email_{uuid}', '')
-            or (report.user.email if report.user_id else '')
-        )
-        if buyer_email:
-            try:
-                from core.services.payment_service import enviar_email_reporte_premium
-                enviar_email_reporte_premium(report, buyer_email)
-            except Exception as exc:
-                logger.warning('Email send failed after payment: %s', exc)
-
-    return redirect('core:ats_informe_completo', uuid=str(report.id))
+    report = _get_authorized_report(request, uuid)
+    if report.is_paid:
+        return redirect('core:ats_informe_completo', uuid=str(report.id))
+    messages.info(request, 'Estamos esperando la confirmación segura de la pasarela.')
+    return redirect('core:payment_success_page', report_id=str(report.id))
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -281,7 +319,7 @@ def webhook_mercadopago(request):
 # ────────────────────────────────────────────────────────────────────────────
 
 def ats_informe_completo(request, uuid):
-    report = get_object_or_404(AnalysisReport, pk=uuid)
+    report = _get_authorized_report(request, uuid)
 
     if not report.is_paid:
         return redirect('core:ats_checkout', uuid=uuid)
@@ -377,7 +415,7 @@ def descargar_pdf_reporte(request, uuid):
     from django.http import FileResponse  # noqa: PLC0415
     from io import BytesIO                # noqa: PLC0415
 
-    report = get_object_or_404(AnalysisReport, pk=uuid)
+    report = _get_authorized_report(request, uuid)
 
     if not report.is_paid:
         return HttpResponse('No has adquirido este informe.', status=403)
@@ -534,7 +572,7 @@ class PaymentSuccessView(TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         report_id = self.kwargs.get('report_id')
-        report = get_object_or_404(AnalysisReport, id=report_id)
+        report = _get_authorized_report(self.request, report_id)
 
         context['report'] = report
         # Email del usuario si está registrado, o placeholder amigable
@@ -556,7 +594,7 @@ def check_payment_status(request, report_id):
     GET /ats-evaluator/pago-exitoso/<uuid:report_id>/status/
     Respuesta: {"is_paid": true, "has_premium_content": true}
     """
-    report = get_object_or_404(AnalysisReport, id=report_id)
+    report = _get_authorized_report(request, report_id)
     return JsonResponse({
         'is_paid':             report.is_paid,
         'has_premium_content': bool(report.paid_content),
@@ -587,7 +625,7 @@ def api_reenviar_email_reporte(request, report_id):
         ejecutar_agente_ia_premium,
     )  # noqa: PLC0415
 
-    report = get_object_or_404(AnalysisReport, id=report_id)
+    report = _get_authorized_report(request, report_id)
 
     if not report.is_paid:
         return JsonResponse({'error': 'Reporte no pagado'}, status=400)

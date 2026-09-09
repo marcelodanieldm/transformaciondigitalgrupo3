@@ -9,7 +9,12 @@ def lista_habilidades(request):
     categoria_id = request.GET.get('categoria')
 
     if categoria_id:
-        habilidades = habilidades.filter(categoria_id=categoria_id)
+        try:
+            categoria_id_int = int(categoria_id)
+        except (TypeError, ValueError):
+            messages.warning(request, 'Categoría inválida.')
+            return redirect('core:lista_habilidades')
+        habilidades = habilidades.filter(categoria_id=categoria_id_int)
 
     context = {
         'habilidades': habilidades,

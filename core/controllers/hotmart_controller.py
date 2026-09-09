@@ -18,6 +18,7 @@ Eventos ignorados (devuelven 200 para evitar reintentos de Hotmart):
 
 import json
 import logging
+import hmac
 
 from django.conf import settings
 from django.http import JsonResponse
@@ -42,9 +43,9 @@ def _validate_token(request) -> bool:
         return False
     incoming = (
         request.headers.get('X-Hotmart-Webhook-Token')
-        or request.GET.get('hottok', '')
+        or ''
     )
-    return incoming == expected
+    return hmac.compare_digest(incoming, expected)
 
 
 # ────────────────────────────────────────────────────────────────────────────

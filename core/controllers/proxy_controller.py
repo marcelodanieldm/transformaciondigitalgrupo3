@@ -17,6 +17,7 @@ Ejemplos de uso:
 """
 
 import logging
+from urllib.parse import urlparse
 
 import requests
 from django.conf import settings
@@ -45,6 +46,11 @@ def campus_proxy(request, path=''):
         logger.error('CAMPUS_ORIGIN no configurado en settings')
         return HttpResponse('Campus no disponible.', status=503)
 
+    parsed_origin = urlparse(origin)
+    if not settings.DEBUG and parsed_origin.scheme != 'https':
+        logger.error('CAMPUS_ORIGIN debe usar HTTPS en producción')
+        return HttpResponse('Campus no disponible.', status=503)
+
     # Construir URL destino
     target_url = f'{origin}/campus/{path}'
     if request.GET:
@@ -53,7 +59,7 @@ def campus_proxy(request, path=''):
     # Headers a reenviar (sin los hop-by-hop ni el Host original)
     forward_headers = {
         k: v for k, v in request.headers.items()
-        if k.lower() not in _HOP_BY_HOP | {'host'}
+        if k.lower() not in _HOP_BY_HOP | {'host', 'cookie', 'authorization'}
     }
     # Informar al origen quién hace la solicitud real
     forward_headers['X-Forwarded-For']   = request.META.get('REMOTE_ADDR', '')
@@ -66,7 +72,7 @@ def campus_proxy(request, path=''):
             url     = target_url,
             headers = forward_headers,
             data    = request.body if request.method in ('POST', 'PUT', 'PATCH') else None,
-            cookies = request.COOKIES,
+            cookies = {},
             timeout = 15,
             allow_redirects = True,
             stream  = False,

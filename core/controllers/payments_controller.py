@@ -32,7 +32,6 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
-from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 logger = logging.getLogger(__name__)
@@ -151,7 +150,6 @@ def _create_mp_session(user, site_url: str) -> str:
 VALID_GATEWAYS = {'stripe', 'mercadopago'}
 
 
-@csrf_exempt
 @login_required
 @require_POST
 def create_payment_session(request):
@@ -236,7 +234,6 @@ def create_payment_session(request):
 #  Portal de autogestión de Stripe
 # ────────────────────────────────────────────────────────────────────────────
 
-@csrf_exempt
 @login_required
 @require_POST
 def create_portal_session(request):

@@ -18,7 +18,6 @@ from django.contrib.auth.decorators import login_required as _login_required
 login_required = _login_required(redirect_field_name='')
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from core.models import MentorIASubscription, RoleplaySession, SoftskillsScenario
@@ -226,7 +225,6 @@ def roleplay_list_scenarios(request):
 # ──────────────────────────────────────────────────────────────────────────────
 
 @login_required
-@csrf_exempt
 @require_POST
 def roleplay_start_session(request):
     """
@@ -301,7 +299,6 @@ def roleplay_start_session(request):
 # ──────────────────────────────────────────────────────────────────────────────
 
 @login_required
-@csrf_exempt
 @require_POST
 def roleplay_send_message(request, session_id):
     """
@@ -379,7 +376,6 @@ def roleplay_get_available_roles(request):
 # ──────────────────────────────────────────────────────────────────────────────
 
 @login_required
-@csrf_exempt
 @require_POST
 def roleplay_update_user_role(request):
     """
@@ -425,7 +421,6 @@ def roleplay_update_user_role(request):
 # ──────────────────────────────────────────────────────────────────────────────
 
 @login_required
-@csrf_exempt
 @require_POST
 def roleplay_regenerate_scenario(request, session_id):
     """

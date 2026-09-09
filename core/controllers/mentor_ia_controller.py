@@ -4,7 +4,7 @@ MentorIA — Coach de Soft Skills IT disponible 24/7.
 Rutas:
   GET  /mentoria/                    → landing (o redirect a chat si es suscriptor)
   POST /mentoria/checkout/           → crea sesión de checkout en Stripe
-  GET  /mentoria/checkout/success/   → retorno desde Stripe, activa suscripción
+    GET  /mentoria/checkout/success/   → retorno desde Stripe, sincroniza contra Stripe
   GET  /mentoria/checkout/cancel/    → cancelación del checkout
     POST /mentoria/mp/sync/            → sincroniza el estado de MercadoPago
   GET  /mentoria/chat/               → interfaz de chat (requiere suscripción)
@@ -336,7 +336,7 @@ def mentor_ia_checkout_success(request):
     """
     GET /mentoria/checkout/success/
     Retorno desde Stripe tras checkout exitoso.
-    Activa la suscripción localmente si el webhook aún no llegó.
+    Sincroniza server-side con Stripe si el webhook aún no llegó.
     """
     _stripe_client()
     session_id = request.GET.get('session_id', '')

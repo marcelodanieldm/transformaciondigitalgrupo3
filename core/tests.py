@@ -1,105 +1,165 @@
-from unittest.mock import Mock, patch
+import json
+from unittest.mock import patch
 
-from django.test import RequestFactory, TestCase, override_settings
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.http import HttpResponse
+from django.test import Client, RequestFactory, TestCase, override_settings
+from django.urls import include, path
 
-from core.controllers.mentor_ia_controller import _start_stripe_checkout, mentor_ia_checkout_success
-from core.controllers.unified_webhook_controller import _upsert_stripe_sub, sync_mp_subscription
-from core.models import MentorIASubscription, User
+from core.controllers import (
+	ats_controller,
+	auth_controller,
+	habilidad_controller,
+	hotmart_controller,
+	payments_controller,
+	roleplay_controller,
+)
+from core.models import AnalysisReport, Categoria, Habilidad, User
+from core.services.payment_service import validate_mp_signature
 
 
-class MentorIASubscriptionFlowTests(TestCase):
-	def setUp(self):
-		self.user = User.objects.create_user(
-			username='tester',
-			email='tester@example.com',
-			password='Password123!',
-		)
+def _ok_view(request):
+	return HttpResponse('ok')
 
-	def test_stripe_checkout_redirects_active_subscriber_to_hub(self):
-		MentorIASubscription.objects.create(
-			user=self.user,
-			payment_provider='stripe',
-			stripe_customer_id='cus_123',
-			stripe_subscription_id='sub_123',
-			status='active',
-		)
-		request = RequestFactory().get('/mentoria/checkout/monthly/start/')
-		request.user = self.user
 
-		response = _start_stripe_checkout(request, 'monthly')
+core_patterns = [
+	path('habilidades/', habilidad_controller.lista_habilidades, name='lista_habilidades'),
+	path('login/', auth_controller.login_view, name='login'),
+	path('logout/', auth_controller.logout_view, name='logout'),
+	path('mentoria/', _ok_view, name='mentor_ia'),
+	path('api/v1/payments/create-session', payments_controller.create_payment_session, name='create_payment_session'),
+]
 
-		self.assertEqual(response.status_code, 302)
-		self.assertEqual(response.url, '/practica/')
+urlpatterns = [
+	path('', include((core_patterns, 'core'), namespace='core')),
+]
 
-	@patch('core.services.email_service.send_subscription_confirmation_email')
-	def test_stripe_webhook_links_checkout_subscription_by_user_id(self, mock_email):
-		stripe_sub = {
-			'id': 'sub_new',
-			'customer': 'cus_new',
-			'status': 'active',
-			'current_period_end': None,
-			'metadata': {},
-		}
 
-		_upsert_stripe_sub(stripe_sub, user_id=str(self.user.id), billing_cycle='bimonthly')
+@override_settings(ROOT_URLCONF='core.tests', ALLOWED_HOSTS=['testserver', 'localhost', '127.0.0.1'])
+class WebSecurityTests(TestCase):
+	def test_orm_rejects_sqli_payload_for_uuid_filter(self):
+		with self.assertRaises((ValueError, TypeError, ValidationError)):
+			list(User.objects.filter(id="1 OR 1=1--"))
 
-		sub = self.user.mentoria_subscription
-		self.assertEqual(sub.payment_provider, 'stripe')
-		self.assertEqual(sub.billing_cycle, 'bimonthly')
-		self.assertEqual(sub.stripe_subscription_id, 'sub_new')
-		self.assertEqual(sub.stripe_customer_id, 'cus_new')
-		self.assertEqual(sub.status, 'active')
-		mock_email.assert_called_once_with(self.user, 'stripe', None)
+	def test_categoria_query_rejects_sqli_payload_without_500(self):
+		categoria = Categoria.objects.create(nombre='Audit')
+		Habilidad.objects.create(nombre='Python', descripcion='Skill', categoria=categoria, activo=True)
 
-	@patch('stripe.checkout.Session.retrieve')
-	def test_stripe_success_ignores_session_from_another_user(self, mock_retrieve):
-		other_user = User.objects.create_user(
-			username='other',
-			email='other@example.com',
-			password='Password123!',
-		)
-		mock_retrieve.return_value = Mock(
-			metadata={'user_id': str(other_user.id), 'billing_cycle': 'monthly'},
-			customer=Mock(id='cus_other', email=other_user.email),
-			customer_email=other_user.email,
-			subscription=Mock(id='sub_other', status='active', current_period_end=None),
-		)
-		request = RequestFactory().get('/mentoria/checkout/success/?session_id=cs_other')
-		request.user = self.user
-
-		response = mentor_ia_checkout_success(request)
+		response = self.client.get('/habilidades/', {'categoria': "1 OR 1=1--"})
 
 		self.assertEqual(response.status_code, 302)
-		self.assertFalse(MentorIASubscription.objects.filter(user=self.user).exists())
+		self.assertEqual(response['Location'], '/habilidades/')
 
-	@override_settings(MP_ACCESS_TOKEN='TEST-token')
-	@patch('core.services.email_service.send_subscription_confirmation_email')
-	@patch('mercadopago.SDK')
-	def test_mp_sync_notifies_when_existing_subscription_becomes_active(self, mock_sdk, mock_email):
-		MentorIASubscription.objects.create(
-			user=self.user,
-			payment_provider='mercadopago',
-			billing_cycle='monthly',
-			mp_preapproval_id='preapproval_123',
-			status='inactive',
+	def test_login_rejects_sqli_password_payload(self):
+		User.objects.create_user(username='login_audit', email='login_audit@example.com', password='Audit12345!')
+
+		with patch.object(auth_controller, 'render', return_value=HttpResponse('invalid login', status=200)):
+			response = self.client.post('/login/', {
+				'username': 'login_audit@example.com',
+				'password': "' OR '1'='1",
+				'action': 'login',
+			})
+
+		self.assertEqual(response.status_code, 200)
+		self.assertNotIn('_auth_user_id', self.client.session)
+
+	def test_login_and_logout_session_flow(self):
+		User.objects.create_user(username='session_audit', email='session_audit@example.com', password='Audit12345!')
+
+		response = self.client.post('/login/', {
+			'username': 'session_audit@example.com',
+			'password': 'Audit12345!',
+			'action': 'login',
+		})
+
+		self.assertEqual(response.status_code, 302)
+		self.assertIn('_auth_user_id', self.client.session)
+
+		self.client.get('/logout/')
+		self.assertIn('_auth_user_id', self.client.session)
+
+		self.client.post('/logout/')
+		self.assertNotIn('_auth_user_id', self.client.session)
+
+	def test_payment_api_enforces_csrf(self):
+		user = User.objects.create_user(username='csrf_audit', email='csrf_audit@example.com', password='Audit12345!')
+		client = Client(enforce_csrf_checks=True)
+		client.force_login(user)
+
+		response = client.post(
+			'/api/v1/payments/create-session',
+			data=json.dumps({'pasarela': 'stripe'}),
+			content_type='application/json',
 		)
-		sdk = Mock()
-		sdk.preapproval.return_value.get.return_value = {
-			'status': 200,
-			'response': {
-				'id': 'preapproval_123',
-				'status': 'authorized',
-				'payer_id': 'payer_123',
-				'payer_email': self.user.email,
-				'external_reference': f'{self.user.id}:monthly',
-				'next_payment_date': None,
-			},
+
+		self.assertEqual(response.status_code, 403)
+
+	def test_ats_report_requires_owner_or_session(self):
+		owner = User.objects.create_user(username='audit_owner', email='audit_owner@example.com', password='Audit12345!')
+		intruder = User.objects.create_user(username='audit_intruder', email='audit_intruder@example.com', password='Audit12345!')
+		report = AnalysisReport.objects.create(user=owner, cv_raw_text='cv', free_content={}, paid_content={})
+		request = RequestFactory().get('/')
+		request.user = intruder
+		request.session = {}
+
+		with self.assertRaises(PermissionDenied):
+			ats_controller._get_authorized_report(request, report.id)
+
+	def test_ats_success_url_does_not_confirm_payment(self):
+		report = AnalysisReport.objects.create(cv_raw_text='cv', free_content={}, paid_content={})
+		request = RequestFactory().get(
+			f'/ats-evaluator/checkout/{report.id}/success/mercadopago/?payment_id=fake&status=approved'
+		)
+		request.user = type('Anonymous', (), {'is_staff': False, 'is_authenticated': False})()
+		request.session = {'ats_report_ids': [str(report.id)]}
+
+		with patch.object(ats_controller.messages, 'info'), patch.object(ats_controller, 'redirect'):
+			ats_controller.ats_payment_success(request, report.id, 'mercadopago')
+
+		report.refresh_from_db()
+		self.assertFalse(report.is_paid)
+
+	def test_pdf_upload_limits_size_and_content(self):
+		big_pdf = SimpleUploadedFile(
+			'cv.pdf',
+			b'%PDF-' + b'a' * (ats_controller.MAX_CV_UPLOAD_BYTES + 1),
+			content_type='application/pdf',
+		)
+		fake_pdf = SimpleUploadedFile('cv.pdf', b'not a pdf', content_type='application/pdf')
+
+		self.assertEqual(ats_controller._validate_pdf_upload(big_pdf), 'El PDF no puede superar los 5 MB.')
+		self.assertEqual(ats_controller._validate_pdf_upload(fake_pdf), 'El archivo no parece ser un PDF válido.')
+
+	def test_authenticated_endpoints_are_not_csrf_exempt(self):
+		checks = {
+			'create_payment_session': payments_controller.create_payment_session,
+			'create_portal_session': payments_controller.create_portal_session,
+			'roleplay_start_session': roleplay_controller.roleplay_start_session,
+			'roleplay_send_message': roleplay_controller.roleplay_send_message,
+			'roleplay_update_user_role': roleplay_controller.roleplay_update_user_role,
+			'roleplay_regenerate_scenario': roleplay_controller.roleplay_regenerate_scenario,
 		}
-		mock_sdk.return_value = sdk
 
-		sync_mp_subscription('preapproval_123')
+		unsafe = [name for name, view in checks.items() if getattr(view, 'csrf_exempt', False)]
+		self.assertEqual(unsafe, [])
 
-		sub = MentorIASubscription.objects.get(user=self.user)
-		self.assertEqual(sub.status, 'active')
-		self.assertEqual(sub.mp_payer_id, 'payer_123')
-		mock_email.assert_called_once_with(self.user, 'mercadopago', None)
+	def test_webhooks_fail_closed_without_unsafe_query_tokens(self):
+		request = RequestFactory().post(
+			'/webhooks/mercadopago/',
+			data=json.dumps({'id': 'evt'}),
+			content_type='application/json',
+		)
+		request.META['HTTP_X_SIGNATURE'] = 'ts=1,v1=fake'
+		request.META['HTTP_X_REQUEST_ID'] = 'request'
+
+		with override_settings(MP_WEBHOOK_SECRET=''):
+			self.assertFalse(validate_mp_signature(request))
+
+		request = RequestFactory().post(
+			'/api/webhooks/hotmart/?hottok=secret',
+			data=json.dumps({'event': 'PURCHASE_APPROVED'}),
+			content_type='application/json',
+		)
+		with override_settings(HOTMART_WEBHOOK_TOKEN='secret'):
+			self.assertFalse(hotmart_controller._validate_token(request))

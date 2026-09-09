@@ -98,8 +98,8 @@ sfi/
 | Método | URL | Descripción |
 |--------|-----|-------------|
 | POST | `/api/v1/webhooks/payments` | Webhook unificado (Stripe + MP) con idempotencia |
-| POST | `/api/v1/webhooks/stripe/` | Webhook dedicado Stripe |
-| POST | `/api/v1/webhooks/mercadopago/` | Webhook dedicado MercadoPago |
+| POST | `/webhooks/stripe/` | Webhook legacy de pago único ATS |
+| POST | `/webhooks/mercadopago/` | Webhook legacy de pago único ATS/eBook |
 | POST | `/api/webhooks/hotmart/` | Webhook de Hotmart para eBooks |
 
 ### ATS Evaluator
@@ -119,6 +119,8 @@ El webhook unificado (`/api/v1/webhooks/payments`) detecta la pasarela por heade
 - `x-signature` → valida con HMAC-SHA256 (Notifications v2 de MP)
 
 Antes de modificar la DB, verifica idempotencia en la tabla `ProcessedPayment`. Si el `event_id` ya existe, responde 200 sin procesar.
+
+Para suscripciones MentorIA, configurá Stripe y MercadoPago contra `/api/v1/webhooks/payments`. Los endpoints legacy se conservan solo para pagos únicos de ATS/eBook y fallan cerrado si falta la firma/secreto requerido.
 
 ---
 
@@ -150,6 +152,7 @@ DJANGO_SETTINGS_MODULE=skillsforit.settings
 ALLOWED_HOSTS=skillsforit.online,.railway.app
 DEBUG=False
 SITE_URL=https://skillsforit.online
+SECURE_SSL_REDIRECT=True
 
 # IA — OpenAI
 # Obtené tu key en: https://platform.openai.com/api-keys

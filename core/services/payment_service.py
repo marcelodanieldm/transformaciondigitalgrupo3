@@ -24,12 +24,12 @@ def validate_mp_signature(request) -> bool:
     """
     Valida la firma HMAC-SHA256 del webhook de MercadoPago.
     x-signature: ts=<timestamp>,v1=<hex>  ·  manifest: id={data.id}&request-id={x-request-id}&ts={ts}
-    Si MP_WEBHOOK_SECRET no está configurado, acepta sin validar (solo dev).
+    Si MP_WEBHOOK_SECRET no está configurado, falla cerrado.
     """
     secret = getattr(settings, 'MP_WEBHOOK_SECRET', '')
     if not secret:
-        logger.warning('MP_WEBHOOK_SECRET no configurado — saltando validación de firma')
-        return True
+        logger.warning('MP_WEBHOOK_SECRET no configurado')
+        return False
 
     sig_header = request.META.get('HTTP_X_SIGNATURE', '')
     request_id = request.META.get('HTTP_X_REQUEST_ID', '')

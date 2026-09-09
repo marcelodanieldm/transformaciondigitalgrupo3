@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -10,6 +12,9 @@ load_dotenv(BASE_DIR / '.env')
 # ── Seguridad ────────────────────────────────────────────────────────────────
 SECRET_KEY = os.environ.get('SECRET_KEY', 'dev-insecure-key-cambiar-en-produccion')
 DEBUG      = os.environ.get('DEBUG', 'False') == 'True'
+
+if not DEBUG and SECRET_KEY == 'dev-insecure-key-cambiar-en-produccion':
+    raise ImproperlyConfigured('SECRET_KEY debe configurarse en producción')
 
 ALLOWED_HOSTS = ['localhost', '127.0.0.1', '149.50.152.192'] + os.environ.get('ALLOWED_HOSTS', '').split(',') if os.environ.get('ALLOWED_HOSTS') else ['localhost', '127.0.0.1', '149.50.152.192']
 
@@ -102,11 +107,15 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 STATICFILES_DIRS = [BASE_DIR / 'static'] if (BASE_DIR / 'static').exists() else []
 STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
+DATA_UPLOAD_MAX_MEMORY_SIZE = int(os.environ.get('DATA_UPLOAD_MAX_MEMORY_SIZE', 5 * 1024 * 1024))
+FILE_UPLOAD_MAX_MEMORY_SIZE = int(os.environ.get('FILE_UPLOAD_MAX_MEMORY_SIZE', 5 * 1024 * 1024))
+
 # ── CSRF ──────────────────────────────────────────────────────────────────────
 CSRF_TRUSTED_ORIGINS = os.environ.get(
     'CSRF_TRUSTED_ORIGINS',
     'https://skillsforit.online,https://*.railway.app',
 ).split(',')
+CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in CSRF_TRUSTED_ORIGINS if origin.strip()]
 
 # ── Seguridad en producción ───────────────────────────────────────────────────
 CSRF_COOKIE_SAMESITE    = 'Lax'
@@ -114,6 +123,7 @@ SESSION_COOKIE_SAMESITE = 'Lax'
 
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SECURE_SSL_REDIRECT     = os.environ.get('SECURE_SSL_REDIRECT', 'True') == 'True'
     SESSION_COOKIE_SECURE   = True
     CSRF_COOKIE_SECURE      = True
     SECURE_HSTS_SECONDS            = 31536000
