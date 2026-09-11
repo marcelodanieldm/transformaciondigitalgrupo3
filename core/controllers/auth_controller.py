@@ -10,6 +10,8 @@ from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 from django_ratelimit.decorators import ratelimit
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token
 
 from core.models import User
 
@@ -142,12 +144,12 @@ def google_oauth_login(request):
         return JsonResponse({'error': 'Solicitud inválida.'}, status=400)
 
     client_id = getattr(settings, 'GOOGLE_OAUTH_CLIENT_ID', '')
-    if not client_id or not credential:
+    if not client_id:
         return JsonResponse({'error': 'Google OAuth no configurado.'}, status=503)
+    if not credential:
+        return JsonResponse({'error': 'Token de Google requerido.'}, status=400)
 
     try:
-        from google.oauth2 import id_token
-        from google.auth.transport import requests as google_requests
         idinfo = id_token.verify_oauth2_token(
             credential, google_requests.Request(), client_id
         )

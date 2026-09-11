@@ -27,6 +27,8 @@ core_patterns = [
 	path('habilidades/', habilidad_controller.lista_habilidades, name='lista_habilidades'),
 	path('login/', auth_controller.login_view, name='login'),
 	path('logout/', auth_controller.logout_view, name='logout'),
+	path('auth/google/', auth_controller.google_oauth_login, name='google_oauth_login'),
+	path('password-reset/', _ok_view, name='password_reset'),
 	path('mentoria/', _ok_view, name='mentor_ia'),
 	path('api/v1/payments/create-session', payments_controller.create_payment_session, name='create_payment_session'),
 ]
@@ -81,6 +83,121 @@ class WebSecurityTests(TestCase):
 
 		self.client.post('/logout/')
 		self.assertNotIn('_auth_user_id', self.client.session)
+
+	@override_settings(GOOGLE_OAUTH_CLIENT_ID='google-client.test')
+	@patch('core.controllers.auth_controller.id_token.verify_oauth2_token')
+	@patch('core.controllers.auth_controller.google_requests.Request')
+	def test_google_oauth_login_creates_user_and_session(self, mock_google_request, mock_verify_token):
+		mock_verify_token.return_value = {
+			'email': 'GoogleUser@example.com',
+			'email_verified': True,
+			'given_name': 'Google',
+			'family_name': 'User',
+		}
+
+		response = self.client.post(
+			'/auth/google/',
+			data=json.dumps({'credential': 'valid-token', 'next': '/mentoria/'}),
+			content_type='application/json',
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.json(), {'ok': True, 'next': '/mentoria/'})
+		self.assertIn('_auth_user_id', self.client.session)
+
+		user = User.objects.get(email='googleuser@example.com')
+		self.assertEqual(user.first_name, 'Google')
+		self.assertEqual(user.last_name, 'User')
+		mock_verify_token.assert_called_once()
+
+	@override_settings(GOOGLE_OAUTH_CLIENT_ID='google-client.test')
+	@patch('core.controllers.auth_controller.id_token.verify_oauth2_token')
+	@patch('core.controllers.auth_controller.google_requests.Request')
+	def test_google_oauth_login_rejects_unsafe_next_url(self, mock_google_request, mock_verify_token):
+		mock_verify_token.return_value = {
+			'email': 'safe-next@example.com',
+			'email_verified': True,
+		}
+
+		response = self.client.post(
+			'/auth/google/',
+			data=json.dumps({'credential': 'valid-token', 'next': 'https://evil.example/phish'}),
+			content_type='application/json',
+		)
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.json()['next'], '/mentoria/')
+		self.assertIn('_auth_user_id', self.client.session)
+
+	@override_settings(GOOGLE_OAUTH_CLIENT_ID='')
+	def test_google_oauth_login_requires_client_id(self):
+		response = self.client.post(
+			'/auth/google/',
+			data=json.dumps({'credential': 'valid-token', 'next': '/mentoria/'}),
+			content_type='application/json',
+		)
+
+		self.assertEqual(response.status_code, 503)
+		self.assertEqual(response.json()['error'], 'Google OAuth no configurado.')
+
+	@override_settings(GOOGLE_OAUTH_CLIENT_ID='google-client.test')
+	def test_google_oauth_login_requires_credential(self):
+		response = self.client.post(
+			'/auth/google/',
+			data=json.dumps({'next': '/mentoria/'}),
+			content_type='application/json',
+		)
+
+		self.assertEqual(response.status_code, 400)
+		self.assertEqual(response.json()['error'], 'Token de Google requerido.')
+		self.assertNotIn('_auth_user_id', self.client.session)
+
+	@override_settings(GOOGLE_OAUTH_CLIENT_ID='google-client.test')
+	@patch('core.controllers.auth_controller.id_token.verify_oauth2_token')
+	def test_google_oauth_login_rejects_unverified_email(self, mock_verify_token):
+		mock_verify_token.return_value = {
+			'email': 'unverified@example.com',
+			'email_verified': False,
+		}
+
+		response = self.client.post(
+			'/auth/google/',
+			data=json.dumps({'credential': 'valid-token', 'next': '/mentoria/'}),
+			content_type='application/json',
+		)
+
+		self.assertEqual(response.status_code, 400)
+		self.assertEqual(response.json()['error'], 'El email de Google no está verificado.')
+		self.assertFalse(User.objects.filter(email='unverified@example.com').exists())
+
+	@override_settings(GOOGLE_OAUTH_CLIENT_ID='google-client.test')
+	@patch('core.controllers.auth_controller.id_token.verify_oauth2_token', side_effect=ValueError)
+	def test_google_oauth_login_rejects_invalid_token(self, mock_verify_token):
+		response = self.client.post(
+			'/auth/google/',
+			data=json.dumps({'credential': 'invalid-token', 'next': '/mentoria/'}),
+			content_type='application/json',
+		)
+
+		self.assertEqual(response.status_code, 400)
+		self.assertEqual(response.json()['error'], 'Token de Google inválido.')
+		self.assertNotIn('_auth_user_id', self.client.session)
+
+	@override_settings(GOOGLE_OAUTH_CLIENT_ID='google-client.test')
+	def test_login_template_renders_google_button_when_configured(self):
+		response = self.client.get('/login/')
+
+		self.assertContains(response, 'https://accounts.google.com/gsi/client')
+		self.assertContains(response, 'g-login-btn')
+		self.assertContains(response, 'g-register-btn')
+
+	@override_settings(GOOGLE_OAUTH_CLIENT_ID='')
+	def test_login_template_hides_google_button_when_not_configured(self):
+		response = self.client.get('/login/')
+
+		self.assertNotContains(response, 'https://accounts.google.com/gsi/client')
+		self.assertNotContains(response, 'g-login-btn')
+		self.assertNotContains(response, 'g-register-btn')
 
 	def test_payment_api_enforces_csrf(self):
 		user = User.objects.create_user(username='csrf_audit', email='csrf_audit@example.com', password='Audit12345!')

@@ -76,7 +76,10 @@ sfi/
 | Método | URL | Descripción |
 |--------|-----|-------------|
 | GET/POST | `/login/` | Login + Registro (tabs) |
+| POST | `/auth/google/` | Login/registro con Google One Tap/Identity Services |
 | POST | `/logout/` | Cerrar sesión |
+
+Para habilitar el botón de Google en `/login/`, configurá `GOOGLE_OAUTH_CLIENT_ID` en `.env` con un OAuth Client ID de tipo "Web application". En Google Cloud Console agregá los orígenes JavaScript autorizados, por ejemplo `http://localhost:8000` para desarrollo y el dominio HTTPS de producción.
 
 ### MentorIA — Chat
 | Método | URL | Descripción |
